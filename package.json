@@ -12,11 +12,15 @@
     "login-navegador": "node src/cli.ts login-navegador",
     "preferencias": "node src/cli.ts preferencias",
     "registrar": "node src/cli.ts registrar",
+    "validar": "node src/cli.ts validar",
     "proyectos": "node src/cli.ts proyectos",
     "logout": "node src/cli.ts logout",
     "ayuda": "node src/cli.ts ayuda",
     "test": "node --test \"test/**/*.test.ts\"",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "evals": "node evals/run.ts",
+    "evals:autotest": "node evals/run.ts --autotest",
+    "evals:reporte": "node evals/reporte.ts"
   },
   "devDependencies": {
     "@types/node": "^24.19.2",

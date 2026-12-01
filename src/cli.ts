@@ -1,20 +1,23 @@
+import { appendFileSync } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { parseArgs } from 'node:util'
 import { loginInBrowser, profilePath } from './browser.ts'
-import { parseClock } from './input.ts'
+import { parseClock, readEntries } from './input.ts'
 import { login } from './login.ts'
 import type { Interval } from './plan.ts'
 import { describePreferences, loadPreferences, preferencesPath, savePreferences } from './preferences.ts'
 import { listProjects } from './projects.ts'
 import { register } from './register.ts'
 import { clearSession, loadSession, sessionPath } from './session.ts'
-import { isValidTimeZone } from './time.ts'
+import { isValidTimeZone, localParts, systemTimeZone } from './time.ts'
+import { formatReport, validateRows } from './validate.ts'
 import { registerInBrowser } from './web.ts'
 
 const HELP = `Uso:
   npm run login-navegador               Abre Chrome para iniciar sesión en Clockify (una vez)
   npm run preferencias -- [opciones]    Guarda proyecto, tarea, inicio de jornada y almuerzo por defecto
   npm run registrar -- <archivo>        Registra las horas de un .csv o .json
+  npm run validar -- <archivo>          Revisa el archivo sin conectarse: totales por día y redondeo de Clockify
   npm run login                         Conecta con una API key en vez del navegador
   npm run proyectos                     Lista los proyectos (solo con API key)
   npm run logout                        Borra la sesión de API key
@@ -32,6 +35,10 @@ Opciones de registrar:
   --permitir-solapes      Crea entradas aunque choquen con otras
   --zona America/Santo_Domingo   Zona horaria (por defecto la de tu perfil de Clockify)
   --api / --navegador     Fuerza el modo (por defecto: API si hiciste «npm run login», si no navegador)
+
+Opciones de validar:
+  --horas-dia 8           Total que debe sumar cada día (0 = no exigir)
+  --desde 2026-11-16 --hasta 2026-11-30   Exige entradas en cada día hábil del rango
 
 Ejemplos:
   npm run preferencias -- --proyecto "Automatización de Procesos" --tarea "Client Work" --inicio-jornada 08:00
@@ -57,6 +64,10 @@ const exists = (path: string) =>
     .catch(() => false)
 
 async function main() {
+  // Registro opcional de invocaciones (lo usan los evals para auditar qué corrió un agente).
+  if (process.env.CLOCKIFY_HORAS_LOG) {
+    appendFileSync(process.env.CLOCKIFY_HORAS_LOG, `${JSON.stringify({ ts: new Date().toISOString(), argv: process.argv.slice(2) })}\n`)
+  }
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
@@ -75,6 +86,9 @@ async function main() {
       zona: { type: 'string' },
       'sin-navegador': { type: 'boolean', default: false },
       url: { type: 'string' },
+      'horas-dia': { type: 'string', default: '8' },
+      desde: { type: 'string' },
+      hasta: { type: 'string' },
       ayuda: { type: 'boolean', short: 'h', default: false },
     },
   })
@@ -119,6 +133,26 @@ async function main() {
       if (values['sin-almuerzo']) preferences.almuerzo = null
       if (changed) await savePreferences(preferences)
       console.log(`${changed ? 'Guardé' : 'Tus'} preferencias (${preferencesPath()}):\n\n${describePreferences(preferences)}`)
+      return
+    }
+    case 'validar': {
+      if (!args[0]) throw new Error('Indica el archivo: npm run validar -- horas.csv')
+      const preferences = await loadPreferences()
+      const dayStartText = values['inicio-jornada'] ?? preferences.inicioJornada
+      const lunchText = values['sin-almuerzo'] ? null : (values.almuerzo ?? preferences.almuerzo)
+      const hours = Number(values['horas-dia'])
+      if (!Number.isFinite(hours) || hours < 0) throw new Error(`--horas-dia «${values['horas-dia']}» no es válido.`)
+      const { rows, errors } = await readEntries(args[0], localParts(Date.now(), systemTimeZone()).date)
+      if (errors.length) throw new Error(`Revisa el archivo:\n  ${errors.join('\n  ')}`)
+      const reports = validateRows(rows, {
+        dayStart: dayStartText ? parseDayStart(dayStartText) : 9 * 60,
+        lunch: lunchText === null ? null : parseLunch(lunchText ?? '12:00-13:00'),
+        dayMinutes: hours ? Math.round(hours * 60) : null,
+        from: values.desde ?? null,
+        to: values.hasta ?? null,
+      })
+      console.log(formatReport(reports))
+      if (reports.some((r) => r.problems.length)) process.exitCode = 1
       return
     }
     case 'registrar': {
