@@ -94,20 +94,17 @@ function oldestLoadedDate(state: TrackerState) {
   return oldest
 }
 
-async function loadEntriesSince(page: Page, state: TrackerState, date: string) {
+export async function loadEntriesSince(page: Page, state: TrackerState, date: string) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const oldest = oldestLoadedDate(state)
     if (state.entries.size >= state.total || (oldest && oldest < date)) return
     const pages = state.pages
-    const loadMore = page.getByRole('button', { name: /load more|cargar m[aá]s/i }).first()
-    if (!(await loadMore.isVisible().catch(() => false))) {
-      await page.mouse.wheel(0, 20_000)
-      await sleep(800)
-    }
-    if (!(await loadMore.isVisible().catch(() => false))) {
+    const nextPage = page.locator('main button.cl-page-link:has(img[alt="Right arrow symbol"])').first()
+    try {
+      await nextPage.click({ timeout: STEP_TIMEOUT_MS })
+    } catch {
       throw new Error(`No pude cargar tus entradas anteriores al ${formatDay(oldest ?? date)} para revisar duplicados.`)
     }
-    await loadMore.click()
     await waitFor(() => state.pages > pages, 'Clockify no respondió al cargar más entradas.')
   }
 }
@@ -174,6 +171,7 @@ async function selectProjectTask(page: Page, project: string, task: string | nul
   await sleep(1200)
 
   const projectButton = page.locator(`button.cl-btn-project-picker[title=${JSON.stringify(project)}]`)
+  await projectButton.first().waitFor({ timeout: STEP_TIMEOUT_MS }).catch(() => {})
   const count = await projectButton.count()
   if (count !== 1) {
     await page.keyboard.press('Escape')
@@ -192,6 +190,7 @@ async function selectProjectTask(page: Page, project: string, task: string | nul
       await sleep(600)
     }
     const taskButton = page.getByRole('button', { name: task, exact: true })
+    await taskButton.first().waitFor({ timeout: STEP_TIMEOUT_MS }).catch(() => {})
     const tasks = await taskButton.count()
     if (tasks !== 1) {
       await page.keyboard.press('Escape')
@@ -295,10 +294,12 @@ async function addEntry(page: Page) {
   for (let attempt = 0; attempt < 25 && (await description.inputValue()) !== ''; attempt++) await sleep(200)
 }
 
-async function verifySaved(page: Page, state: TrackerState, pending: PlanItem[]) {
+export async function verifySaved(page: Page, state: TrackerState, pending: PlanItem[]) {
   const pages = state.pages
+  state.entries.clear()
   await openTracker(page)
-  await waitFor(() => state.pages > pages, 'No pude recargar tus entradas para comprobarlas.').catch(() => {})
+  await waitFor(() => state.pages > pages, 'No pude recargar tus entradas para comprobarlas.')
+  await loadEntriesSince(page, state, pending.map((item) => item.date).sort()[0])
   const saved = toExisting(state.entries.values())
   const missing = pending.flatMap((item) =>
     item.blocks.filter(
